@@ -36,22 +36,15 @@
 #    pairwise DeLong tests (Holm-corrected) and McNemar's test for the top two models.
 # 8. Regenerates Figures 1–5 of the paper plus ROC curves and confusion matrices.
 #
-# ### How to run on Kaggle (recommended — free, ~30 GPU-h/week) — fully automatic
-# **One-time setup**
-# 1. Kaggle → your profile → **Settings → API → Create New Token** (downloads `kaggle.json`).
-# 2. In this notebook: **Add-ons → Secrets → Add secret** twice: `KAGGLE_USERNAME` and `KAGGLE_KEY` with the two values
-#    from `kaggle.json`. Make sure both are ticked (attached) for this notebook.
-# 3. **Settings** (right panel): *Accelerator* → **GPU T4 x2**; *Internet* → **On**.
-# 4. (Only if you already have a finished version with preprocessed data) **Add Input → Your Work → Notebooks →**
-#    that version, so preprocessing isn't repeated.
-#
-# **Run:** **Save Version → Save & Run All (Commit)**, then close the browser. Each session saves its progress to three
-# private datasets of yours (`picai-benchmark-results`, `-cache`, `-auth`) after every finished run, stops before the
-# 12-hour limit, and starts the next session by itself. It stops when the log says `ALL 25 RUNS COMPLETE`
-# (or after `MAX_SESSIONS`, or if two sessions in a row make no progress). Watch it under **Your Work → Code**.
-# The final version's **Output** tab has `picai_benchmark/results.zip`.
-#
-# If anything goes wrong with the automatic restart, nothing is lost: just click **Save & Run All** again yourself.
+# ### How to run on Kaggle (free, ~30 GPU-h/week, runs with the browser closed)
+# 1. Right panel → **Session options**: *Accelerator* → **GPU T4 x2**; *Internet* → **On**.
+# 2. If you already have a version that preprocessed data: **Add Input → Your Work → Notebooks →** that notebook.
+#    You can attach several; their outputs are merged.
+# 3. **Save Version → Save & Run All (Commit)**. You can close the browser.
+# 4. After ~1 minute open the log: every line of the **SETUP CHECK** must be `[OK]`. If not, cancel and fix the settings.
+# 5. The session stops by itself before Kaggle's 12-hour limit. Then: **Add Input →** this notebook (its latest output)
+#    → **Save & Run All** again. Repeat until the log says `ALL 25 RUNS COMPLETE`; download
+#    `picai_benchmark/results.zip` from the **Output** tab.
 #
 # ### How to run on Colab
 # Runtime → Change runtime type → **T4 GPU**. Then *Run all*. Everything is saved to Google Drive; if Colab
@@ -151,7 +144,7 @@ MIN_GLAND_FRAC   = 0.05     # keep slices whose gland area >= 5% of the largest 
 LESION_MIN_PIX   = 10       # a slice is lesion-positive if it has >= this many lesion pixels
 DO_N4            = True
 DO_REGISTRATION  = True     # rigid (Euler3D, Mattes MI) HBV->T2w; same transform applied to ADC
-N_PREP_WORKERS   = os.cpu_count() or 2
+N_PREP_WORKERS   = int(os.environ.get('PICAI_PREP_WORKERS', 0)) or os.cpu_count() or 2
 
 # --- cross-validation ---
 SEED            = 42
@@ -166,7 +159,7 @@ MAX_EPOCHS      = 20        # stage 2: end-to-end, cosine schedule over this man
 PATIENCE        = 4         # early stopping on inner-val AUROC
 WEIGHT_DECAY    = 0.05
 GRAD_CLIP       = 1.0
-NUM_WORKERS     = 2
+NUM_WORKERS     = int(os.environ.get('PICAI_NUM_WORKERS', 2))   # data-loader processes
 MAX_STEPS_PER_EPOCH = None  # None = full pass over the training slices
 PRETRAINED      = True      # ImageNet weights
 SAVE_CHECKPOINTS = ['Swin-T']   # models whose fold weights are kept (needed later as the fusion encoder)
@@ -197,152 +190,14 @@ json.dump({k: (str(v) if isinstance(v, Path) else v) for k, v in globals().items
 print('DEBUG =', DEBUG, '| results ->', RESULTS_DIR)
 
 # %% [markdown]
-# ### Kaggle: auto-continue (saves progress to your private datasets and starts the next session by itself)
-# Needs, once: Kaggle **Settings → API → Create New Token**, then in this notebook **Add-ons → Secrets** add
-# `KAGGLE_USERNAME` and `KAGGLE_KEY` (the two values in the downloaded `kaggle.json`; tick both for this notebook).
-# On the first run the notebook copies them into a private dataset `picai-benchmark-auth`, because Kaggle does not
-# pass UI secrets to runs started through the API. Delete that dataset (and expire the token) when the project is done.
+# ### Kaggle: continue from previous outputs (attached under Add Input)
 
 # %%
-AUTO_CONTINUE  = False            # Kaggle only. True = save to your datasets + restart itself (needs API secrets)
-MAX_SESSIONS   = 10               # hard stop for the automatic chain
-NOTEBOOK_SLUG  = ''               # e.g. 'picai-cnn-vit-hybrid-benchmark'; empty = found automatically
-ACCELERATOR    = 'NvidiaTeslaT4'  # T4 x2 (current PyTorch no longer supports the older P100)
-DS_RESULTS, DS_CACHE, DS_AUTH = 'picai-benchmark-results', 'picai-benchmark-cache', 'picai-benchmark-auth'
-IS_BATCH = os.environ.get('KAGGLE_KERNEL_RUN_TYPE', '') == 'Batch'      # 'Save & Run All' (not the interactive editor)
-STATE_TMP = WORK / '_state'
-STATE_FILE = RESULTS_DIR / '_state.json'
-
-def kcli(*args, timeout=3600):
-    try:
-        r = subprocess.run(['kaggle', *map(str, args)], capture_output=True, text=True, timeout=timeout)
-        return r.returncode, (r.stdout + r.stderr).strip()
-    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
-        return 1, repr(e)
-
-def setup_kaggle_auth():
-    user, key, tok = (os.environ.get(k) for k in ('KAGGLE_USERNAME', 'KAGGLE_KEY', 'KAGGLE_API_TOKEN'))
-    src = 'environment'
-    if not (user and (key or tok)):
-        try:
-            from kaggle_secrets import UserSecretsClient
-            sc = UserSecretsClient()
-            def get(n):
-                try: return sc.get_secret(n)
-                except Exception: return None
-            user, key, tok = user or get('KAGGLE_USERNAME'), key or get('KAGGLE_KEY'), tok or get('KAGGLE_API_TOKEN')
-            src = 'notebook secrets'
-        except ImportError:
-            pass
-    if not (user and (key or tok)):
-        for p in KAGGLE_ROOT.glob('input/**/picai_auth.json'):
-            d = json.load(open(p)); user, key, tok = d.get('username'), d.get('key'), d.get('api_token'); src = str(p); break
-    if not (user and (key or tok)):
-        return None
-    os.environ['KAGGLE_USERNAME'] = user
-    if key: os.environ['KAGGLE_KEY'] = key
-    if tok: os.environ['KAGGLE_API_TOKEN'] = tok
-    if key:
-        kd = Path.home() / '.kaggle'; kd.mkdir(exist_ok=True)
-        (kd / 'kaggle.json').write_text(json.dumps({'username': user, 'key': key})); os.chmod(kd / 'kaggle.json', 0o600)
-    print('Kaggle API credentials from', src)
-    return dict(username=user, key=key, api_token=tok)
-
-def ds_id(name):
-    return f"{KAGGLE_USER}/{name}{'-debug' if DEBUG else ''}"
-
-def ds_status(name):
-    rc, out = kcli('datasets', 'status', ds_id(name), timeout=120)
-    return out.lower() if rc == 0 else None
-
-def ds_wait_ready(name, max_min=30):
-    t0 = time.time()
-    while time.time() - t0 < max_min * 60:
-        s = ds_status(name)
-        if s and 'ready' in s: return True
-        if s and 'error' in s: return False
-        time.sleep(20)
-    return False
-
-def ds_upload(name, files, title):
-    d = STATE_TMP / name
-    shutil.rmtree(d, ignore_errors=True); d.mkdir(parents=True)
-    for f in files: shutil.move(str(f), d / Path(f).name)
-    json.dump({'title': title, 'id': ds_id(name), 'licenses': [{'name': 'CC0-1.0'}]}, open(d / 'dataset-metadata.json', 'w'))
-    t0 = time.time()
-    if ds_status(name) is None:
-        rc, out = kcli('datasets', 'create', '-p', d, '-q')
-    else:
-        msg = f'session {STATE.get("session")} {time.strftime("%Y-%m-%d %H:%M")}'
-        rc, out = kcli('datasets', 'version', '-p', d, '-m', msg, '-q', '-d')
-        if rc: rc, out = kcli('datasets', 'version', '-p', d, '-m', msg, '-q')
-    shutil.rmtree(d, ignore_errors=True)
-    print(f'  [state] upload {ds_id(name)}: {"ok" if rc == 0 else "FAILED " + out[-300:]} ({time.time()-t0:.0f}s)')
-    return rc == 0
-
-def pack_tars(src_root, rel_dir, prefix, chunk_bytes=900e6, skip=()):
-    """Pack DRIVE/<rel_dir> into uncompressed tar chunks (arcnames relative to DRIVE)."""
-    import tarfile
-    files = sorted(p for p in (src_root / rel_dir).rglob('*') if p.is_file() and not any(s in p.parts for s in skip))
-    out, cur, size = [], None, 0
-    STATE_TMP.mkdir(parents=True, exist_ok=True)
-    for p in files:
-        if cur is None or size > chunk_bytes:
-            if cur: cur.close()
-            path = STATE_TMP / f'{prefix}{len(out):02d}.tar'; out.append(path); cur = tarfile.open(path, 'w'); size = 0
-        cur.add(p, arcname=str(p.relative_to(src_root))); size += p.stat().st_size
-    if cur: cur.close()
-    return out
-
-def unpack_into(dl_dir, root, overwrite):
-    """Restore a downloaded dataset into DRIVE: handles .tar files and (if Kaggle unpacked them) plain folders."""
-    import tarfile
-    n = 0
-    for p in sorted(dl_dir.rglob('*')):
-        if not p.is_file(): continue
-        if p.suffix == '.tar':
-            with tarfile.open(p) as tf:
-                for m in tf.getmembers():
-                    tgt = root / m.name
-                    if m.isfile() and (overwrite or not tgt.exists()):
-                        tgt.parent.mkdir(parents=True, exist_ok=True)
-                        with tf.extractfile(m) as fsrc, open(tgt, 'wb') as fdst: shutil.copyfileobj(fsrc, fdst)
-                        n += 1
-        else:
-            parts = p.relative_to(dl_dir).parts
-            idx = next((i for i, x in enumerate(parts) if x in ('cache', 'results')), None)
-            if idx is None: continue
-            tgt = root.joinpath(*parts[idx:])
-            if overwrite or not tgt.exists():
-                tgt.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(p, tgt); n += 1
-    return n
-
-def n_cache_files():
-    return sum(1 for p in CACHE_DIR.iterdir() if p.is_file())
-
 def n_runs_done():
     return len([p for p in (RESULTS_DIR / 'runs').glob('*.json') if not p.name.startswith(('sweep', 'Hybrid_tuned'))])
 
 def n_zips_done():
     return sum((CACHE_DIR / f'_done_images_fold{k}').exists() for k in range(5))
-
-def save_state_file():
-    json.dump(STATE, open(STATE_FILE, 'w'), indent=1)
-
-def save_results_state():
-    if not AUTO_OK: return
-    save_state_file()
-    ds_upload(DS_RESULTS, pack_tars(DRIVE, 'results', 'results_part', skip=('checkpoints',)), 'PICAI benchmark results')
-
-def save_cache_state(force=False):
-    """Upload the preprocessed cache if it changed since the last successful upload (~5 GB when complete)."""
-    if not AUTO_OK: return
-    n = n_cache_files()
-    if not force and n == STATE.get('cache_files_uploaded', -1): return
-    print(f'  [state] uploading preprocessed cache ({n} files) ...')
-    if ds_upload(DS_CACHE, pack_tars(DRIVE, 'cache', 'cache_part'), 'PICAI benchmark cache'):
-        STATE['cache_files_uploaded'] = n
-        save_results_state()                     # records the new cache count
 
 def restore_previous_output():
     """Merge EVERY attached previous output (Add Input -> Your Work -> Notebooks). Preprocessing is identical in all
@@ -353,7 +208,6 @@ def restore_previous_output():
         cands |= {p for p in KAGGLE_ROOT.glob(pat) if p.is_dir() and p.resolve() != DRIVE_BASE.resolve()}
     if not cands:
         print('no previous notebook output attached'); return 0
-    total = 0
     for src in sorted(cands, key=lambda p: -sum(1 for _ in p.rglob('*'))):
         n = 0
         def copy_if_new(a, b):
@@ -362,46 +216,10 @@ def restore_previous_output():
         shutil.copytree(src, DRIVE_BASE, dirs_exist_ok=True, copy_function=copy_if_new)
         zips = sorted(int(p.name[-1]) for p in src.rglob('_done_images_fold*'))
         print(f'restored {n} new files from {src}  (image zips done there: {zips})')
-        total += 1
-    return total
+    return len(cands)
 
-AUTO_OK, KAGGLE_USER = False, None
 if IN_KAGGLE:
     restore_previous_output()
-    if AUTO_CONTINUE:
-        creds = setup_kaggle_auth()
-        if creds is None:
-            print('AUTO-CONTINUE OFF: no Kaggle API credentials (add KAGGLE_USERNAME and KAGGLE_KEY under Add-ons -> Secrets).')
-        else:
-            KAGGLE_USER = creds['username']
-            rc, out = kcli('datasets', 'list', '-m', timeout=120)
-            AUTO_OK = rc == 0
-            if not AUTO_OK:
-                print('AUTO-CONTINUE OFF: Kaggle API not reachable (is Internet on? are the credentials right?)\n', out[-400:])
-STATE = {}
-if AUTO_OK:
-    STATE_TMP.mkdir(parents=True, exist_ok=True)
-    for name, overwrite in ((DS_RESULTS, True), (DS_CACHE, False)):
-        if ds_status(name) is None:
-            print(f'  [state] {ds_id(name)} does not exist yet (first session)'); continue
-        if name == DS_CACHE:
-            want = json.load(open(STATE_FILE)).get('cache_files_uploaded', 0) if STATE_FILE.exists() else 1
-            if n_cache_files() >= want:
-                print('  [state] preprocessed cache already complete locally'); continue
-        dl = STATE_TMP / f'dl_{name}'
-        rc, out = kcli('datasets', 'download', ds_id(name), '-p', dl, '--unzip', '-o', '-q')
-        if rc: rc, out = kcli('datasets', 'download', '-d', ds_id(name), '-p', dl, '--unzip', '-o', '-q')
-        n = unpack_into(dl, DRIVE, overwrite) if rc == 0 else 0
-        print(f'  [state] restored {n} files from {ds_id(name)}' + ('' if rc == 0 else ' - DOWNLOAD FAILED ' + out[-300:]))
-        shutil.rmtree(dl, ignore_errors=True)
-    if ds_status(DS_AUTH) is None:              # first run: keep the API key where API-started runs can read it
-        auth = STATE_TMP / 'picai_auth.json'; json.dump(creds, open(auth, 'w'))
-        ds_upload(DS_AUTH, [auth], 'PICAI benchmark auth')
-    STATE = json.load(open(STATE_FILE)) if STATE_FILE.exists() else {}
-    STATE['session'] = STATE.get('session', 0) + 1
-    RESERVE_MIN = 45                             # extra time at the end for uploads + starting the next session
-    print(f"AUTO-CONTINUE ON: session {STATE['session']} of max {MAX_SESSIONS} | run type: "
-          f"{'Save & Run All' if IS_BATCH else 'interactive (will NOT start the next session itself)'}")
 START_RUNS, START_ZIPS = n_runs_done(), n_zips_done()
 
 def internet_ok():
@@ -419,13 +237,9 @@ if IN_KAGGLE:
         ('GPU (Settings -> Accelerator -> GPU T4 x2)', DEVICE == 'cuda',
          torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'NONE - training will be skipped'),
         ('Internet (Settings -> Internet -> On)', internet_ok(), ''),
-        ('API secrets KAGGLE_USERNAME + KAGGLE_KEY (Add-ons -> Secrets, both ticked)', AUTO_OK or not AUTO_CONTINUE,
-         'auto-continue ON' if AUTO_OK else 'auto-continue OFF - progress is only in this version\'s Output'),
         ('Previous outputs attached (Add Input -> Your Work -> Notebooks)', n_inputs > 0 or len(zips_done) > 0,
          f'{n_inputs} attached'),
     ]
-    if not AUTO_CONTINUE:
-        checks = [c for c in checks if not c[0].startswith('API secrets')]
     print('\n' + '=' * 78 + '\nSETUP CHECK')
     for label, ok, info in checks:
         print(f"  [{'OK' if ok else '!!'}] {label}  {info}")
@@ -708,8 +522,6 @@ else:
         marker.touch()
 
 DATA_READY = DEBUG or all((CACHE_DIR / f'_done_images_fold{k}').exists() for k in range(5))
-if AUTO_OK:
-    save_cache_state()        # upload new preprocessing right away (a crash later in this session can't lose it)
 if not DATA_READY:
     print('PREPROCESSING NOT FINISHED in this session - folds/training are skipped; run the notebook again.')
 
@@ -1011,7 +823,6 @@ def run_all():
             print(f'=== {name} | fold {fold} ===  ({minutes_left():.0f} min left in session)')
             try:
                 train_one(name, fold)
-                save_results_state()          # auto-continue: progress saved after every finished run
             except OutOfTime:
                 print(f'STOPPING mid-run ({name} fold {fold}, not saved): session time budget reached.'); return
 
@@ -1311,47 +1122,3 @@ with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
         if p.is_file() and 'checkpoints' not in p.parts:
             z.write(p, p.relative_to(RESULTS_DIR.parent))
 print('wrote', zpath, f'({zpath.stat().st_size/1e6:.1f} MB)')
-
-# %% [markdown]
-# ## 12. Kaggle auto-continue: save everything and start the next session
-
-# %%
-if AUTO_OK:
-    all_done = n_runs_done() == len(MODELS) * N_FOLDS
-    progress = n_runs_done() > START_RUNS or n_zips_done() > START_ZIPS
-    STATE['noprogress_streak'] = 0 if progress else STATE.get('noprogress_streak', 0) + 1
-    STATE.setdefault('history', []).append(dict(session=STATE['session'], device=DEVICE, runs=n_runs_done(),
-                                                zips=n_zips_done(), minutes=round((time.time() - SESSION_START) / 60)))
-    save_cache_state()
-    save_results_state()
-    reason = None
-    if all_done:                                  reason = 'ALL 25 RUNS COMPLETE - chain finished'
-    elif not IS_BATCH:                            reason = 'interactive session - start the next one with Save & Run All'
-    elif STATE['session'] >= MAX_SESSIONS:        reason = f'MAX_SESSIONS ({MAX_SESSIONS}) reached'
-    elif STATE['noprogress_streak'] >= 2:         reason = 'no progress in the last two sessions - check the log'
-    if reason:
-        print('NOT starting another session:', reason)
-    else:
-        ok = all(ds_wait_ready(n) for n in (DS_AUTH, DS_CACHE, DS_RESULTS) if ds_status(n) is not None)
-        ref = f'{KAGGLE_USER}/{NOTEBOOK_SLUG}' if NOTEBOOK_SLUG else None
-        if ref is None:
-            rc, out = kcli('kernels', 'list', '-m', '-s', 'picai', '-v', timeout=120)
-            refs = [l.split(',')[0] for l in out.splitlines()[1:] if l.startswith(KAGGLE_USER + '/')]
-            ref = refs[0] if len(refs) == 1 else next((r for r in refs if 'cnn-vit-hybrid' in r), None)
-        if not ok:
-            print('NOT starting another session: saved state is not ready on Kaggle yet. Run Save & Run All yourself.')
-        elif ref is None:
-            print('NOT starting another session: could not identify this notebook - set NOTEBOOK_SLUG in this cell.')
-        else:
-            d = STATE_TMP / 'push'; shutil.rmtree(d, ignore_errors=True); d.mkdir(parents=True)
-            rc, out = kcli('kernels', 'pull', ref, '-p', d, '-m')
-            if rc == 0:
-                mp = d / 'kernel-metadata.json'; md = json.load(open(mp))
-                md.update(enable_gpu=True, enable_internet=True, is_private=True)
-                md['dataset_sources'] = sorted(set(md.get('dataset_sources') or []) | {ds_id(DS_AUTH)})
-                json.dump(md, open(mp, 'w'), indent=1)
-                rc, out = kcli('kernels', 'push', '-p', d, '--accelerator', ACCELERATOR)
-                if rc and 'accelerator' in out.lower():
-                    rc, out = kcli('kernels', 'push', '-p', d)
-            print(('STARTED the next session (' + ref + '). Check Your Work -> Code for the new version.') if rc == 0
-                  else 'FAILED to start the next session - run Save & Run All yourself. ' + out[-500:])

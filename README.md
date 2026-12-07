@@ -9,14 +9,13 @@ CNN–Transformer (ResNet-18 + DeiT-Tiny, cross-attention fusion), trained under
 
 | Where | How |
 |---|---|
-| **Google Colab** | [Open `run_on_colab.ipynb` in Colab](https://colab.research.google.com/github/happy2234/picai-cnn-vit-hybrid-benchmark/blob/main/run_on_colab.ipynb) → Runtime → Change runtime type → **T4 GPU** → **Run all** → allow Google Drive. Progress is kept in `MyDrive/picai_benchmark` (needs ~6 GB free), so after a disconnect you just **Run all** again. |
-| **Kaggle** | New notebook → File → Import Notebook → paste the URL of `run_on_kaggle.ipynb` from this repo (or copy its two cells). Right panel: **GPU T4 x2**, **Internet On** → **Save & Run All**. From the 2nd session: **Add Input → Your Work → Notebooks →** this notebook, then Save & Run All again. Optional: add secrets `KAGGLE_USERNAME` + `KAGGLE_KEY` and it restarts itself (see the notebook header). |
-| Anywhere else (GPU machine) | `pip install timm SimpleITK scikit-learn pandas matplotlib scipy` then `python picai_benchmark.py` (set `PICAI_DRIVE=/path/for/results`). |
+| **Modal** (fastest; nothing to keep open) | Open `start_on_modal.ipynb` in Colab and run its 4 cells (works from a phone), or on your computer: `pip install modal`, `python -m modal setup`, then in this repo folder `modal run --detach modal_app.py`. You can close the terminal. Watch it at modal.com/apps. When it finishes: `modal volume get picai-benchmark results.zip .` If it ever stops, run the same command again; it continues. Uses 32 CPU cores for preprocessing and an A100 for training (`PICAI_GPU=T4` for a cheaper, slower run); rough estimate a few hours and ~US$10–15 of Modal's monthly free credit. |
+| **Kaggle** | Import `run_on_kaggle.ipynb` (File → Import Notebook). Right panel: **GPU T4 x2**, **Internet On**. **Add Input → Your Work → Notebooks →** any earlier version with preprocessed data. **Save & Run All**. After ~1 min every SETUP CHECK line must be `[OK]`. When the session stops (~11 h), attach this notebook's latest output and Save & Run All again, until `ALL 25 RUNS COMPLETE`. No API key needed. |
+| **Google Colab** | [Open `run_on_colab.ipynb` in Colab](https://colab.research.google.com/github/happy2234/picai-cnn-vit-hybrid-benchmark/blob/main/run_on_colab.ipynb). CPU runtime for preprocessing (saves GPU quota), then **T4 GPU** for training. **Run all**, allow Google Drive; progress is kept in `MyDrive/picai_benchmark` (~6 GB). Keep the tab open; after a disconnect, Run all again. |
+| Any GPU machine | `pip install torch timm SimpleITK scikit-learn scipy pandas matplotlib` then `PICAI_DRIVE=/path/for/results python picai_benchmark.py`. |
 
-The launchers always pull the latest code from this repo. The first lines of the log are a **SETUP CHECK**; if
-the GPU line says `[!!]`, stop and turn the GPU on.
-
-`PICAI_DEBUG=1` runs the whole pipeline on a small synthetic dataset in a few minutes (no download, no GPU) — a smoke test.
+The launchers always pull the latest code from this repo. `PICAI_DEBUG=1` (or `modal run modal_app.py --debug`) runs the whole
+pipeline on a small synthetic dataset in a few minutes — a smoke test.
 
 ## What it does
 
