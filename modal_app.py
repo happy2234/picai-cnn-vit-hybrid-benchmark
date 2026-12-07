@@ -62,13 +62,13 @@ def _run(prep_workers, debug=False, loader_workers=2):
         vol.commit()
 
 
-@app.function(image=image, cpu=32, memory=128 * 1024, ephemeral_disk=150 * 1024, volumes=VOLUMES, timeout=DAY)
+@app.function(image=image, cpu=32, memory=128 * 1024, volumes=VOLUMES, timeout=DAY)
 def preprocess(debug: bool = False):
     """Download PI-CAI and preprocess all 1,500 studies on 32 cores (no GPU; training is skipped automatically)."""
     _run(prep_workers=64, debug=debug)
 
 
-@app.function(image=image, gpu=GPU, cpu=8, memory=48 * 1024, ephemeral_disk=100 * 1024, volumes=VOLUMES,
+@app.function(image=image, gpu=GPU, cpu=8, memory=48 * 1024, volumes=VOLUMES,
               timeout=DAY)
 def train(debug: bool = False):
     """Train/evaluate all 5 backbones x 5 folds (also finishes any missing preprocessing first)."""
