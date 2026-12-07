@@ -204,7 +204,7 @@ print('DEBUG =', DEBUG, '| results ->', RESULTS_DIR)
 # pass UI secrets to runs started through the API. Delete that dataset (and expire the token) when the project is done.
 
 # %%
-AUTO_CONTINUE  = True             # Kaggle only. False = old manual behaviour (attach the previous output yourself)
+AUTO_CONTINUE  = False            # Kaggle only. True = save to your datasets + restart itself (needs API secrets)
 MAX_SESSIONS   = 10               # hard stop for the automatic chain
 NOTEBOOK_SLUG  = ''               # e.g. 'picai-cnn-vit-hybrid-benchmark'; empty = found automatically
 ACCELERATOR    = 'NvidiaTeslaT4'  # T4 x2 (current PyTorch no longer supports the older P100)
@@ -424,6 +424,8 @@ if IN_KAGGLE:
         ('Previous outputs attached (Add Input -> Your Work -> Notebooks)', n_inputs > 0 or len(zips_done) > 0,
          f'{n_inputs} attached'),
     ]
+    if not AUTO_CONTINUE:
+        checks = [c for c in checks if not c[0].startswith('API secrets')]
     print('\n' + '=' * 78 + '\nSETUP CHECK')
     for label, ok, info in checks:
         print(f"  [{'OK' if ok else '!!'}] {label}  {info}")
